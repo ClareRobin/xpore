@@ -84,11 +84,16 @@ def diffmod(args):
     resume = args.resume
     ids = args.ids
 
-    config = Configurator(config_filepath) 
+    config = Configurator(config_filepath)
     paths = config.get_paths()
     data_info = config.get_data_info()
     method = config.get_method()
     criteria = config.get_criteria()
+    # CLI flags override YAML config values for readcount criteria
+    if args.readcount_min is not None:
+        criteria['readcount_min'] = args.readcount_min
+    if args.readcount_max is not None:
+        criteria['readcount_max'] = args.readcount_max
     prior_params = config.get_priors()
 
     print('Using the signal of unmodified RNA from',paths['model_kmer'])
