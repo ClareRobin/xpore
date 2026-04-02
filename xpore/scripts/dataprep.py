@@ -121,11 +121,19 @@ def combine(events_str,kmer_source='reference_kmer'):
         comp = str.maketrans('ACGT','TGCA')
         return seq.translate(comp)[::-1]
 
-    # Accept both direct and reverse-complement kmer matches as positions from eventalign file
-    cond_successfully_eventaligned = (
-        (eventalign_result['reference_kmer'] == eventalign_result['model_kmer']) |
-        (eventalign_result['reference_kmer'].apply(_revcomp) == eventalign_result['model_kmer'])
-    )
+    # When using model_kmer, accept both direct and reverse-complement matches
+    # (genome alignments can have reverse-oriented reads).
+    # When using reference_kmer, only accept exact matches to avoid mixing
+    # forward and revcomp kmers at the same position.
+    if kmer_source == 'model_kmer':
+        cond_successfully_eventaligned = (
+            (eventalign_result['reference_kmer'] == eventalign_result['model_kmer']) |
+            (eventalign_result['reference_kmer'].apply(_revcomp) == eventalign_result['model_kmer'])
+        )
+    else:
+        cond_successfully_eventaligned = (
+            eventalign_result['reference_kmer'] == eventalign_result['model_kmer']
+        )
     if cond_successfully_eventaligned.sum() != 0:
 
         eventalign_result = eventalign_result[cond_successfully_eventaligned]
