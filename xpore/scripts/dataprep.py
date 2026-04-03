@@ -632,12 +632,21 @@ def preprocess_tx(tx_id,data_dict,kmer_col,readcount_max,out_paths,locks):
         
     events = np.concatenate(events)
    
-    # Sort and split 
-    idx_sorted = np.argsort(events['transcriptomic_position'])
-    unique_positions, index = np.unique(events['transcriptomic_position'][idx_sorted],return_index = True)
+    # Sort and split
+    if kmer_col == 'model_kmer':
+        # Group by (position, kmer) so forward/reverse reads at the same position
+        # produce separate entries with their respective kmers
+        idx_sorted = np.lexsort((events[kmer_col], events['transcriptomic_position']))
+        positions_sorted = events['transcriptomic_position'][idx_sorted]
+        kmers_sorted = events[kmer_col][idx_sorted]
+        compound_keys = np.array(list(zip(positions_sorted, kmers_sorted)),
+                                 dtype=[('pos', positions_sorted.dtype), ('kmer', kmers_sorted.dtype)])
+        unique_pairs, index = np.unique(compound_keys, return_index=True)
+        unique_positions = unique_pairs['pos']
+    else:
+        idx_sorted = np.argsort(events['transcriptomic_position'])
+        unique_positions, index = np.unique(events['transcriptomic_position'][idx_sorted], return_index=True)
     y_arrays = np.split(events['norm_mean'][idx_sorted], index[1:])
-#    read_id_arrays = np.split(events['read_id'][idx_sorted], index[1:])
-    # Use dynamic kmer_col (reference_kmer or model_kmer) to split kmer arrays by position
     kmer_arrays = np.split(events[kmer_col][idx_sorted], index[1:])
 
     # Prepare
@@ -669,7 +678,7 @@ def preprocess_tx(tx_id,data_dict,kmer_col,readcount_max,out_paths,locks):
             continue  # skip this position, don't stop processing remaining positions
         kmer = set(kmer_array).pop()
 
-        data[position] = {kmer: list(np.around(y_array,decimals=2))}
+        data[position][kmer] = list(np.around(y_array,decimals=2))
         
     # write to file.
     log_str = '%s: %s.' %(tx_id,asserted)
