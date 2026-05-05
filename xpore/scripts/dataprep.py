@@ -108,7 +108,7 @@ def t2g(gene_id,fasta_dict,annotation_dict,g2t_mapping,df_eventalign_index,readc
                 
     return n_reads, tx_ids, t2g_dict
 
-def combine(events_str,kmer_source='reference_kmer'):
+def combine(events_str,kmer_source='reference_kmer',max_kmer_mismatch=0):
     f_string = StringIO(events_str)
     eventalign_result = pd.read_csv(f_string,delimiter='\t',names=['contig','position','reference_kmer','read_index',
                          'strand','event_index','event_level_mean','event_stdv','event_length','model_kmer',
@@ -121,19 +121,37 @@ def combine(events_str,kmer_source='reference_kmer'):
         comp = str.maketrans('ACGT','TGCA')
         return seq.translate(comp)[::-1]
 
+    # Vectorized Hamming distance between two pandas string columns of equal-length kmers.
+    def _hamming(col_a, col_b):
+        if len(col_a) == 0:
+            return np.array([], dtype=int)
+        a = np.array(col_a.tolist(), dtype='U5').view('U1').reshape(-1, 5)
+        b = np.array(col_b.tolist(), dtype='U5').view('U1').reshape(-1, 5)
+        return (a != b).sum(axis=1)
+
+    ref = eventalign_result['reference_kmer']
+    mod = eventalign_result['model_kmer']
+
     # When using model_kmer, accept both direct and reverse-complement matches
     # (genome alignments can have reverse-oriented reads).
-    # When using reference_kmer, only accept exact matches to avoid mixing
+    # When using reference_kmer, only accept direct matches to avoid mixing
     # forward and revcomp kmers at the same position.
-    if kmer_source == 'model_kmer':
-        cond_successfully_eventaligned = (
-            (eventalign_result['reference_kmer'] == eventalign_result['model_kmer']) |
-            (eventalign_result['reference_kmer'].apply(_revcomp) == eventalign_result['model_kmer'])
-        )
+    # max_kmer_mismatch relaxes the match from exact equality to Hamming distance <= N.
+    if max_kmer_mismatch == 0:
+        if kmer_source == 'model_kmer':
+            cond_successfully_eventaligned = (
+                (ref == mod) | (ref.apply(_revcomp) == mod)
+            )
+        else:
+            cond_successfully_eventaligned = (ref == mod)
     else:
-        cond_successfully_eventaligned = (
-            eventalign_result['reference_kmer'] == eventalign_result['model_kmer']
-        )
+        if kmer_source == 'model_kmer':
+            cond_successfully_eventaligned = (
+                (_hamming(ref, mod) <= max_kmer_mismatch)
+                | (_hamming(ref.apply(_revcomp), mod) <= max_kmer_mismatch)
+            )
+        else:
+            cond_successfully_eventaligned = _hamming(ref, mod) <= max_kmer_mismatch
     if cond_successfully_eventaligned.sum() != 0:
 
         eventalign_result = eventalign_result[cond_successfully_eventaligned]
@@ -279,7 +297,7 @@ def readAnnotation(gtf_or_gff):
             dict[id]['tx_exon']=tx_pos
     return (dict,is_gff)
 
-def parallel_preprocess_gene(eventalign_filepath,fasta_dict,annotation_dict,is_gff,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source='reference_kmer'):
+def parallel_preprocess_gene(eventalign_filepath,fasta_dict,annotation_dict,is_gff,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source='reference_kmer',max_kmer_mismatch=0):
     
     # Create output paths and locks.
     out_paths,locks = dict(),dict()
@@ -373,7 +391,7 @@ def parallel_preprocess_gene(eventalign_filepath,fasta_dict,annotation_dict,is_g
                         eventalign_result.seek(pos_start,0)
                         events_str = eventalign_result.read(pos_end-pos_start)
                         # Pass kmer_source to combine so it selects the correct kmer column
-                        result = combine(events_str,kmer_source)
+                        result = combine(events_str,kmer_source,max_kmer_mismatch)
                         #data = np.genfromtxt(f_string,delimiter=',',dtype=np.dtype([('transcript_id', 'S15'), ('transcriptomic_position', '<i8'), ('reference_kmer', 'S5'), ('norm_mean', '<f8')]))
                         if (result is not None):
                             data, kmer_col = result
@@ -530,7 +548,7 @@ def preprocess_gene(gene_id,data_dict,kmer_col,t2g_mapping,readcount_max,out_pat
         f.write(log_str + '\n')
 
 
-def parallel_preprocess_tx(eventalign_filepath,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source='reference_kmer'):
+def parallel_preprocess_tx(eventalign_filepath,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source='reference_kmer',max_kmer_mismatch=0):
     
     # Create output paths and locks.
     out_paths,locks = dict(),dict()
@@ -576,7 +594,7 @@ def parallel_preprocess_tx(eventalign_filepath,out_dir,n_processes,readcount_min
                 eventalign_result.seek(pos_start,0)
                 events_str = eventalign_result.read(pos_end-pos_start)
                 # Pass kmer_source to combine so it selects the correct kmer column
-                result = combine(events_str,kmer_source)
+                result = combine(events_str,kmer_source,max_kmer_mismatch)
                 if (result is not None):
                     data, kmer_col = result
                     if data.size > 1:
@@ -772,6 +790,7 @@ def dataprep(args):
     resume = args.resume
     genome = args.genome
     kmer_source = args.kmer_source
+    max_kmer_mismatch = args.max_kmer_mismatch
 
     # Check for likely genome alignment when user has selected reference_kmer
     if kmer_source == 'reference_kmer':
@@ -807,6 +826,6 @@ def dataprep(args):
 #            gtf_or_gff = mergeGTFtxIDversion(gtf_or_gff,out_dir)
         annotation_dict,is_gff = readAnnotation(gtf_or_gff)
         fasta_dict = readFasta(transcript_fasta,is_gff)
-        parallel_preprocess_gene(eventalign_filepath,fasta_dict,annotation_dict,is_gff,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source)
+        parallel_preprocess_gene(eventalign_filepath,fasta_dict,annotation_dict,is_gff,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source,max_kmer_mismatch)
     else:
-        parallel_preprocess_tx(eventalign_filepath,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source)
+        parallel_preprocess_tx(eventalign_filepath,out_dir,n_processes,readcount_min,readcount_max,resume,kmer_source,max_kmer_mismatch)
